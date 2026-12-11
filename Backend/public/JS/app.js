@@ -248,7 +248,7 @@ document.addEventListener("DOMContentLoaded", async()=>{
       if(page==="inventory"){state.inventory=await API.inventory.list();state.products=await API.products.list();return renderInventory();}
       if(page==="orders"){state.products=await API.products.list();return renderOrders();}
       if(page==="order-list"){state.orders=await API.orders.list();return renderOrderList();}
-      if(page==="delivery-challan"){state.deliveryChallans=await API.deliveryChallans.list();state.orders=await API.orders.list();const known=new Set(state.deliveryChallans.map(c=>String(c.order)));for(const o of state.orders.filter(x=>["packed","dispatched"].includes(x.status)&&!known.has(String(x.id)))){try{await API.deliveryChallans.create(o.id);}catch(e){console.warn("Could not create challan for order",o.id,e.message);}}state.deliveryChallans=await API.deliveryChallans.list();return renderDeliveryChallan();}
+      if(page==="delivery-challan"){state.deliveryChallans=await API.deliveryChallans.list();state.orders=await API.orders.list();return renderDeliveryChallan();}
       if(page==="production"){state.orders=await API.orders.list();return renderReceivedOrders();}
       if(page==="bom"){state.bom=await API.bom.list();state.products=await API.products.list();return renderBOM();}
       if(page==="warehouse"){state.warehouse=await API.warehouse.list();state.products=await API.products.list();return renderWarehouse();}
@@ -782,7 +782,8 @@ function editProduct(id) {
         ["in-production", "In Production"],
         ["packed", "Packed"],
         ["dispatched", "Dispatched"],
-        ["delivered", "Successful"]
+        ["delivered", "Successful"],
+        ["rejected", "Rejected"]
     ];
     pageEl.innerHTML = `
       <section class="card order-list-section">
@@ -795,7 +796,7 @@ function editProduct(id) {
         </div>
         <div class="table-wrap">
             <table class="data-table">
-                <thead><tr><th>Order</th><th>Type</th><th>Product</th><th>Qty</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+                <thead><tr><th>Date</th><th>ORD</th><th>Product</th><th>Status</th><th>Priority</th><th>Actions</th></tr></thead>
                 <tbody id="ordersRows"></tbody>
             </table>
         </div>
@@ -806,10 +807,8 @@ function editProduct(id) {
 
         const rows = state.orders.filter(o => o.status !== "pending-acceptance" &&
             (!status || o.status === status) &&
-            (!q || `${o.order_number} ${o.product_name}`
-                .toLowerCase()
-                .includes(q))
-        );
+            (!q || `${o.order_number} ${o.product_name}`.toLowerCase().includes(q))
+        ).sort((a,b) => ({high:0,normal:1,low:2}[String(a.priority || "normal").toLowerCase()] - {high:0,normal:1,low:2}[String(b.priority || "normal").toLowerCase()]));
 
         $("#ordersRows").innerHTML = rows.length
             ? rows.map(o => {
@@ -831,14 +830,29 @@ function editProduct(id) {
                     rawType === "readymade" ? "Finished" :
                     o.order_type || "—";
 
+                const productDetails = `
+                    <div class="live-order-product-details" aria-label="Product details">
+                        <span class="live-order-detail-value"><strong>${num(o.quantity, 4)} ${esc(o.unit || "pcs")}</strong></span>
+                        <span class="live-order-detail-value"><strong>${esc(o.color || o.colour || "—")}</strong></span>
+                        <span class="live-order-detail-value"><strong>${esc(o.size || "—")}</strong></span>
+                        <span class="live-order-detail-value"><strong>${esc(o.thickness ?? "—")}</strong></span>
+                        <span class="live-order-detail-value"><strong>${esc(o.liner_type || o.liner || "General")}</strong></span>
+                        <span class="live-order-detail-note">Note: <strong>${esc(o.notes || "—")}</strong></span>
+                        ${String(o.priority || "").toLowerCase() === "high" ? '<span class="live-order-urgent">Urgently Required</span>' : ""}
+                    </div>`;
+
                 return `
                     <tr>
-                        <td><button type="button" class="btn small order-number-button" data-order-details="${o.id}" data-short-label="${esc(String(o.order_number || "").slice(-4))}">${esc(String(o.order_number || "").slice(-4))}</button></td>
-                        <td>${esc(displayType)}</td>
-                        <td>${esc(o.product_name)}</td>
-                        <td>${num(o.quantity, 4)} ${esc(o.unit || "")}</td>
-                        <td>${badge(displayStatus)}</td>
                         <td>${date(o.created_at)}</td>
+                        <td><span class="order-number-text">${esc(String(o.order_number || "").slice(-4))}</span></td>
+                        <td>
+                            <div class="live-order-product">
+                                <strong class="live-order-product-name">${esc(o.product_name)}</strong>
+                                ${productDetails}
+                            </div>
+                        </td>
+                        <td>${badge(displayStatus)}</td>
+                        <td>${badge(String(o.priority || "normal").toUpperCase())}</td>
                         <td>
                             ${
                                 next
@@ -862,33 +876,9 @@ function editProduct(id) {
                             }
                         </td>
                     </tr>
-                    <tr class="order-product-details hidden" id="order-details-${o.id}">
-                      <td colspan="7">
-                        <div class="inline-product-details">
-                          <strong>Order ${esc(o.order_number)} — Full Details</strong>
-                          <span>Notes: ${esc(o.notes || "—")}</span>
-                          <span>SKU: ${esc(o.product_sku || "—")}</span>
-                          <span>Type: ${esc(o.product_type || "—")}</span>
-                          <span>Liner Type: ${esc(o.liner_type || "—")}</span>
-                          <span>Thickness: ${esc(o.thickness ?? "—")}</span>
-                          <span>Size: ${esc(o.size || "—")}</span>
-                          <span>Colour: ${esc(o.color || "—")}</span>
-                          <span>Unit: ${esc(o.unit || "—")}</span>
-                        </div>
-                      </td>
-                    </tr>
                 `;
             }).join("")
-            : `<tr><td colspan="7">${empty()}</td></tr>`;
-
-        $("#ordersRows").querySelectorAll("[data-order-details]").forEach(button => {
-          button.onclick = () => {
-            const row = document.getElementById(`order-details-${button.dataset.orderDetails}`);
-            row?.classList.toggle("hidden");
-            button.setAttribute("aria-expanded", String(!row?.classList.contains("hidden")));
-            button.textContent = row?.classList.contains("hidden") ? button.dataset.shortLabel : "Hide ▴";
-          };
-        });
+            : `<tr><td colspan="6">${empty()}</td></tr>`;
 
         $("#ordersRows")
             .querySelectorAll("select[data-transition]")
@@ -924,426 +914,216 @@ function editProduct(id) {
 
   function renderOrderForm() {
     const host = $("#orderFormHost");
-    const formProducts = (state.products || []).filter(p => p.is_active !== false);
+    const products = (state.products || []).filter(p => p.is_active !== false).sort((a,b) => a.name.localeCompare(b.name));
     let activeMode = "local";
-    let lastLocalNote = "";
+    let selected = new Set();
+    let lastCreated = "";
 
-    function typeLabel(type) {
-      return type === "finished" ? "Finished" : "Semi-Finished";
+    const option = value => `<option value="${esc(value || "")}">${esc(value || "Not specified")}</option>`;
+    function productCard(p) {
+      return `<section class="card order-line-card" data-order-line="${p.id}" style="margin-top:12px;padding:14px">
+        <div class="section-head"><strong>${esc(p.name)}</strong><span class="muted">${esc(p.sku || "")}</span></div>
+        <div class="form-grid">
+          <div class="field"><label>Quantity</label><input type="number" min="0.0001" step="any" name="quantity_${p.id}" value="1" required></div>
+          <div class="field"><label>Unit</label><select name="unit_${p.id}" disabled>${option(p.unit)}</select></div>
+          <div class="field"><label>Color</label><select name="color_${p.id}" disabled>${option(p.color)}</select></div>
+          <div class="field"><label>Size</label><select name="size_${p.id}" disabled>${option(p.size)}</select></div>
+          <div class="field"><label>Priority</label><select name="priority_${p.id}"><option value="high">High</option><option value="normal" selected>Normal</option><option value="low">Low</option></select></div>
+          <div class="field"><label>Liner</label><select name="liner_${p.id}" disabled>${option(p.liner_type)}</select></div>
+        </div>
+      </section>`;
     }
-
-    function renderForm() {
-      const isLocal = activeMode === "local";
+    function render() {
+      const emailMode = activeMode === "outer";
       host.innerHTML = `
         <div class="order-mode-tabs" role="tablist" aria-label="Order mode">
-          <button type="button" class="order-mode-tab ${isLocal ? "active" : ""}" data-order-mode="local" role="tab" aria-selected="${isLocal}">Post Order</button>
-          <button type="button" class="order-mode-tab ${!isLocal ? "active" : ""}" data-order-mode="outer" role="tab" aria-selected="${!isLocal}">Email Order</button>
+          <button type="button" class="order-mode-tab ${!emailMode ? "active" : ""}" data-order-mode="local">Post Order</button>
+          <button type="button" class="order-mode-tab ${emailMode ? "active" : ""}" data-order-mode="outer">Email Order</button>
         </div>
-        ${lastLocalNote ? `<div class="local-order-note-highlight"><strong>order created successfully</strong><div><strong>Order:</strong> ${esc(lastLocalNote.order_number)}</div><div><strong>Note:</strong> ${esc(lastLocalNote.note || "No note added.")}</div></div>` : ""}
-        <form id="orderForm" class="form-grid">
-          ${field("Customer Name", "customer_name", "text", "Customer name", true)}
-          ${isLocal ? "" : `
-            ${field("Customer email", "customer_email", "email", "")}
-            <div class="field full">
-              <label for="vendor_emails">CC emails <span class="muted">(optional, multiple allowed)</span></label>
-              <textarea id="vendor_emails" name="vendor_emails" rows="3" placeholder="accounts@example.com, manager@example.com"></textarea>
-              <small class="muted">Separate addresses with commas, semicolons or new lines.</small>
+        ${lastCreated ? `<div class="alert success">${esc(lastCreated)}</div>` : ""}
+        <form id="orderForm">
+          <div class="form-grid">
+            <div class="field"><label>Customer Name</label><input name="customer_name" required placeholder="Customer name"></div>
+            ${emailMode ? `<div class="field"><label>Customer Email</label><input type="email" name="customer_email" placeholder="customer@example.com"></div>
+              <div class="field full"><label>CC Emails</label><textarea name="vendor_emails" rows="3" placeholder="accounts@example.com, manager@example.com"></textarea><small class="muted">Separate multiple addresses with commas, semicolons or new lines.</small></div>
+              <div class="field"><label>Vendor WhatsApp</label><input name="vendor_whatsapp" type="tel" placeholder="+919876543210"></div>` : ""}
+            <div class="field full"><label>Product Name <span class="muted">(select one or more products)</span></label>
+              <div class="product-dropdown" data-product-dropdown>
+                <button type="button" class="product-dropdown-trigger" aria-expanded="false" aria-controls="orderProductOptions">
+                  <span class="product-dropdown-summary">${selected.size ? `${selected.size} product(s) selected` : "Select products"}</span>
+                  <span class="product-dropdown-chevron" aria-hidden="true">⌄</span>
+                </button>
+                <div class="product-dropdown-panel" id="orderProductOptions" hidden>
+                  <div class="product-dropdown-list">
+                    ${products.length ? products.map(p => `<label class="product-dropdown-option"><input type="checkbox" data-product-pick="${p.id}" ${selected.has(String(p.id)) ? "checked" : ""}> <span class="product-option-copy"><strong>${esc(p.name)}</strong><small>${esc(p.sku || "No product code")}</small></span></label>`).join("") : `<span class="muted">No active Inventory/BOM products found.</span>`}
+                  </div>
+                </div>
+              </div>
             </div>
-            ${field("Vendor WhatsApp", "vendor_whatsapp", "tel", "+919876543210")}
-          `}
-          <div class="field">
-            <label for="orderProductType">Product Type</label>
-            <select id="orderProductType" name="product_category" required>
-              <option value="finished">Finished</option>
-              <option value="semi-finished">Semi-Finished</option>
-            </select>
           </div>
-          <div class="field">
-            <label for="orderProduct">Product</label>
-            <select id="orderProduct" name="product" required><option value="">Select product</option></select>
-          </div>
-          ${field("Quantity", "quantity", "number", "1", true)}
-          <div class="field full">
-            <label for="orderNotes">Notes</label>
-            <textarea id="orderNotes" name="notes" ${isLocal ? "placeholder='Add a note to post order (optional)'" : ""}></textarea>
-          </div>
-          <div class="field full"><div id="availabilityPanel" class="alert warning">Select a product and quantity to check availability.</div></div>
-          <div class="field full"><button class="btn primary" id="createOrderButton" type="submit" disabled>Create ${isLocal ? "" : ""} Order</button></div>
+          <div id="orderLineItems">${products.filter(p => selected.has(String(p.id))).map(productCard).join("")}</div>
+          <div class="field" style="margin-top:14px"><label>Notes</label><textarea name="notes" rows="3" placeholder="Add order notes"></textarea></div>
+          <div class="field" style="margin-top:14px"><button class="btn primary" type="submit" id="createOrderButton" ${selected.size ? "" : "disabled"}>Create Order</button></div>
         </form>`;
 
-      host.querySelectorAll("[data-order-mode]").forEach(button => {
-        button.onclick = () => {
-          if (button.dataset.orderMode === activeMode) return;
-          activeMode = button.dataset.orderMode;
-          renderForm();
-        };
+      host.querySelectorAll("[data-order-mode]").forEach(btn => btn.onclick = () => { activeMode = btn.dataset.orderMode; render(); });
+      const dropdown = host.querySelector("[data-product-dropdown]");
+      const dropdownTrigger = dropdown.querySelector(".product-dropdown-trigger");
+      const dropdownPanel = dropdown.querySelector(".product-dropdown-panel");
+      dropdownTrigger.onclick = () => {
+        const isOpen = dropdownTrigger.getAttribute("aria-expanded") === "true";
+        dropdownTrigger.setAttribute("aria-expanded", String(!isOpen));
+        dropdownPanel.hidden = isOpen;
+        dropdown.classList.toggle("is-open", !isOpen);
+      };
+      host.querySelectorAll("[data-product-pick]").forEach(box => box.onchange = () => {
+        const id = String(box.dataset.productPick);
+        if (box.checked) selected.add(id); else selected.delete(id);
+        const product = products.find(p => String(p.id) === id);
+        const area = host.querySelector("#orderLineItems");
+        if (box.checked) area.insertAdjacentHTML("beforeend", productCard(product));
+        else area.querySelector(`[data-order-line="${id}"]`)?.remove();
+        host.querySelector(".product-dropdown-summary").textContent = selected.size ? `${selected.size} product(s) selected` : "Select products";
+        host.querySelector("#createOrderButton").disabled = selected.size === 0;
       });
-      bindOrderForm(isLocal);
-    }
-
-
-    function bindOrderForm(isLocal) {
-      const form = host.querySelector("#orderForm");
-      const category = form.elements.product_category;
-      const product = form.elements.product;
-      const quantity = form.elements.quantity;
-      const panel = host.querySelector("#availabilityPanel");
-      const submit = host.querySelector("#createOrderButton");
-      let timer = null;
-      let requestSequence = 0;
-
-      function selectedOrderType() {
-        return category.value === "finished" ? "finished" : "semi-finished";
-      }
-
-      function refreshProducts() {
-        const selectedCategory = category.value;
-        const matching = formProducts.filter(p => {
-          const type = String(p.product_type || "").toLowerCase().replaceAll("_", "-");
-          return selectedCategory === "finished"
-            ? type === "finished"
-            : ["component", "semi-finished"].includes(type);
-        });
-        product.innerHTML = matching.length
-          ? `<option value="">Select product</option>${matching.map(p => `<option value="${p.id}">${esc(p.name)} (${esc(p.sku)})</option>`).join("")}`
-          : `<option value="">No ${selectedCategory} products available</option>`;
-        submit.disabled = true;
-        panel.className = "alert warning";
-        panel.textContent = matching.length ? "Select a product and quantity to check availability." : "No active products found for this product type.";
-      }
-
-      async function checkAvailability() {
-        const seq = ++requestSequence;
-        submit.disabled = true;
-        const qty = Number(quantity.value);
-        if (!product.value || !Number.isFinite(qty) || qty <= 0) {
-          panel.className = "alert warning";
-          panel.textContent = "Select a product and enter a quantity greater than zero.";
-          return;
-        }
-        panel.className = "alert warning";
-        panel.textContent = "Checking live inventory and BOM materials…";
-        try {
-          const orderType = selectedOrderType();
-          const result = await API.orders.availability(product.value, qty, orderType);
-          if (seq !== requestSequence) return;
-          const materials = (result.materials || []).map(item => `
-            <div><strong>${esc(item.name)}</strong>: required ${num(item.required)} ${esc(item.unit)} · available ${num(item.available)} ${esc(item.unit)} — ${item.sufficient ? "Sufficient" : "INSUFFICIENT"}</div>`).join("");
-          panel.className = result.available ? "alert success" : "alert danger";
-          panel.innerHTML = `
-            <strong>${esc(result.message || "Availability checked.")}</strong>
-            ${orderType === "finished"
-              ? `<div>Finished stock: ${num(result.finished_stock)} ${esc(result.unit || "")} · Requested: ${num(result.required)} ${esc(result.unit || "")}</div>`
-              : `<div>Semi-Finished order: BOM materials will be reserved when the order is accepted.</div>`}
-            ${materials}`;
-          submit.disabled = !result.available;
-        } catch (error) {
-          if (seq !== requestSequence) return;
-          panel.className = "alert danger";
-          panel.textContent = error.message;
-          submit.disabled = true;
-        }
-      }
-
-      function scheduleAvailability() {
-        clearTimeout(timer);
-        submit.disabled = true;
-        timer = setTimeout(checkAvailability, 250);
-      }
-
-      category.addEventListener("change", () => { refreshProducts(); scheduleAvailability(); });
-      [product, quantity].forEach(el => {
-        el.addEventListener("change", scheduleAvailability);
-        el.addEventListener("input", scheduleAvailability);
-      });
-      refreshProducts();
-
-      form.onsubmit = async event => {
-        event.preventDefault();
-        if (submit.disabled) return;
-        submit.disabled = true;
-        submit.textContent = "Creating Order…";
-        const data = Object.fromEntries(new FormData(form));
-        data.order_type = selectedOrderType();
-        data.customer_name = String(data.customer_name || "").trim();
-        data.product = Number(data.product);
-        data.quantity = Number(data.quantity);
-        delete data.product_category;
-        if (isLocal) {
-          data.customer_email = "";
-          data.vendor_email = "";
-          data.vendor_emails = [];
-          data.vendor_whatsapp = "";
-        } else {
-          data.vendor_emails = String(data.vendor_emails || "").split(/[\s,;]+/).map(email => email.trim()).filter(Boolean);
-          data.vendor_email = data.vendor_emails[0] || "";
-          delete data.sender_email;
-        }
-        try {
-          const result = await API.orders.create(data);
-          toast(`${isLocal ? "" : ""} order created successfully.`);
-          if (isLocal) {
-            lastLocalNote = { order_number: result.order_number || result.order?.order_number || "Created", note: data.notes || "" };
-            renderForm();
-          } else {
-            await loadPage("production");
+      if (!host.dataset.productDropdownOutsideBound) {
+        host.addEventListener("click", event => {
+          const picker = host.querySelector("[data-product-dropdown]");
+          if (picker && !picker.contains(event.target)) {
+            const trigger = picker.querySelector(".product-dropdown-trigger");
+            const panel = picker.querySelector(".product-dropdown-panel");
+            if (trigger && panel) {
+              trigger.setAttribute("aria-expanded", "false");
+              panel.hidden = true;
+              picker.classList.remove("is-open");
+            }
           }
-        } catch (error) {
-          toast(error.message, "error");
-          submit.textContent = `Create ${isLocal ? "" : ""} Order`;
-          await checkAvailability();
-        }
+        });
+        host.dataset.productDropdownOutsideBound = "true";
+      }
+
+      host.querySelector("#orderForm").onsubmit = async e => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const fd = new FormData(form);
+        const customer = String(fd.get("customer_name") || "").trim();
+        const lineItems = [...selected].map(id => {
+          const p = products.find(item => String(item.id) === id);
+          return { product:p, quantity:Number(fd.get(`quantity_${id}`)), unit:p.unit, color:p.color || "", size:p.size || "", priority:fd.get(`priority_${id}`) || "normal", liner_type:p.liner_type || "" };
+        });
+        if (!customer || !lineItems.length || lineItems.some(x => !Number.isFinite(x.quantity) || x.quantity <= 0)) { toast("Enter customer name and a valid quantity for every selected product.", "error"); return; }
+        const submit = form.querySelector("#createOrderButton"); submit.disabled = true; submit.textContent = "Creating Orders…";
+        const shared = { customer_name:customer, customer_email:emailMode ? String(fd.get("customer_email") || "").trim() : "", vendor_emails:emailMode ? String(fd.get("vendor_emails") || "").split(/[\s,;]+/).map(x=>x.trim()).filter(Boolean) : [], vendor_whatsapp:emailMode ? String(fd.get("vendor_whatsapp") || "").trim() : "", notes:String(fd.get("notes") || "") };
+        shared.vendor_email = shared.vendor_emails[0] || "";
+        const created = [];
+        try {
+          for (const line of lineItems) {
+            const orderType = line.product.product_type === "finished" ? "finished" : "semi-finished";
+            const check = await API.orders.availability(line.product.id, line.quantity, orderType);
+            if (!check.available) throw new Error(`${line.product.name}: ${check.message || "Insufficient availability."}`);
+            const result = await API.orders.create({ ...shared, product:Number(line.product.id), quantity:line.quantity, order_type:orderType, priority:line.priority });
+            created.push(result.order_number || line.product.name);
+          }
+          lastCreated = `${created.length} order line(s) created successfully: ${created.join(", ")}. Each selected product is recorded as an individual order.`;
+          selected.clear(); render(); toast("Order(s) created successfully.");
+          if (emailMode) await loadPage("production");
+        } catch (error) { toast(error.message || "Unable to create order.", "error"); submit.disabled = false; submit.textContent = "Create Order"; }
       };
     }
-
-    renderForm();
+    render();
   }
 
 
   function renderReceivedOrders(){
     const canAccept = can("orders.approve") || can("*");
     const allOrders = state.orders || [];
-    const pending = allOrders.filter(order => order.status === "pending-acceptance" && (order.received_status || "pending") !== "on-hold");
-    const onHold = allOrders.filter(order => order.status === "pending-acceptance" && order.received_status === "on-hold");
-    const history = allOrders.filter(order => ["accepted", "on-hold"].includes(order.received_status) && order.status !== "pending-acceptance");
-    const detailsRow = order => `
-      <tr class="order-product-details hidden" id="received-order-details-${order.id}">
-        <td colspan="7">
-          <div class="inline-product-details">
-            <strong>Order ${esc(order.order_number || "")} — Full Details</strong>
-            <span>Notes: ${esc(order.notes || "—")}</span>
-            <span>SKU: ${esc(order.product_sku || "—")}</span>
-            <span>Type: ${esc(order.product_type || "—")}</span>
-            <span>Liner Type: ${esc(order.liner_type || "—")}</span>
-            <span>Thickness: ${esc(order.thickness ?? "—")}</span>
-            <span>Size: ${esc(order.size || "—")}</span>
-            <span>Colour: ${esc(order.color || "—")}</span>
-            <span>Unit: ${esc(order.unit || "—")}</span>
-          </div>
-        </td>
-      </tr>`;
-    const orderRows = (rows, isHeld = false) => rows.length ? rows.map(order => `
-      <tr data-search="${esc(`${order.order_number || ""} ${order.product_name || ""}`)}">
-        <td><button type="button" class="btn small order-number-button" data-received-order-details="${order.id}" data-short-label="${esc(String(order.order_number || "").slice(-4))}" aria-expanded="false">${esc(String(order.order_number || "").slice(-4))}</button></td>
-        <td>${esc(order.order_type === "finished" ? "Finished" : "Semi-Finished")}</td>
-        <td>${esc(order.product_name || "—")}</td>
-        <td>${num(order.quantity,4)} ${esc(order.unit || "")}</td>
-        <td>${date(order.created_at)}</td>
-        <td>${badge(isHeld ? "On Hold" : "Pending")}</td>
-        <td>${canAccept && !isHeld ? `<button class="btn primary small" data-accept-order="${order.id}">Accept</button>` : "—"}</td>
-      </tr>${detailsRow(order)}`).join("") : `<tr><td colspan="7">${empty("No orders in this list.")}</td></tr>`;
-    const historyRows = history.length ? history.map(order => `
-      <tr data-search="${esc(`${order.order_number || ""} ${order.product_name || ""}`)}">
-        <td><button type="button" class="btn small order-number-button" data-received-order-details="${order.id}" data-short-label="${esc(String(order.order_number || "").slice(-4))}" aria-expanded="false">${esc(String(order.order_number || "").slice(-4))}</button></td>
-        <td>${esc(order.order_type === "finished" ? "Finished" : "Semi-Finished")}</td>
-        <td>${esc(order.product_name || "—")}</td>
-        <td>${num(order.quantity,4)} ${esc(order.unit || "")}</td>
-        <td>${date(order.created_at)}</td>
-        <td>${badge(order.received_status === "on-hold" ? "On Hold" : "Accepted")}</td>
-        <td>—</td>
-      </tr>${detailsRow(order)}`).join("") : `<tr><td colspan="7">${empty("No accepted orders have been stored yet.")}</td></tr>`;
-
-    pageEl.innerHTML = `
-      <section class="card">
-        <div class="section-head"><div><h2>Received Orders</h2><p class="muted">Review incoming orders and accept them into the Orders section.</p></div></div>
-        <div class="search-toolbar"><input id="receivedOrderSearch" type="search" placeholder="Search order number or product..."></div>
-        <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>Order</th><th>Type</th><th>Product</th><th>Qty</th><th>Received</th><th>Status</th><th>Action</th></tr></thead>
-          <tbody id="receivedOrderRows">${orderRows(pending)}</tbody>
-        </table></div>
-        ${onHold.length ? `<div class="section-head" style="margin-top:24px"><div><h3>Orders On Hold</h3><p class="muted">Orders previously placed on hold.</p></div></div>
-          <div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Type</th><th>Product</th><th>Qty</th><th>Received</th><th>Status</th><th>Action</th></tr></thead><tbody id="heldOrderRows">${orderRows(onHold, true)}</tbody></table></div>` : ""}
-      </section>
-      <section class="card" style="margin-top:18px">
-        <div class="section-head"><div><h2>Stored History</h2><p class="muted">Accepted orders remain available here for reference.</p></div></div>
-        <div class="search-toolbar"><input id="receivedHistorySearch" type="search" placeholder="Search accepted order number or product..."></div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Order</th><th>Type</th><th>Product</th><th>Qty</th><th>Received</th><th>Status</th><th>Action</th></tr></thead><tbody id="receivedHistoryRows">${historyRows}</tbody></table></div>
-      </section>`;
-
-    const bindSearch = (inputId, bodyIds) => document.getElementById(inputId)?.addEventListener("input", event => {
-      const query = event.target.value.trim().toLowerCase();
-      bodyIds.forEach(id => document.getElementById(id)?.querySelectorAll("tr:not(.order-product-details)").forEach(row => {
-        const visible = `${row.textContent} ${row.dataset.search || ""}`.toLowerCase().includes(query);
-        row.style.display = visible ? "" : "none";
-        const details = row.nextElementSibling;
-        if (details?.classList.contains("order-product-details") && !visible) details.style.display = "none";
-      }));
-    });
-    bindSearch("receivedOrderSearch", ["receivedOrderRows", "heldOrderRows"]);
-    bindSearch("receivedHistorySearch", ["receivedHistoryRows"]);
-
-    pageEl.querySelectorAll("[data-received-order-details]").forEach(button => button.onclick = () => {
-      const row = document.getElementById(`received-order-details-${button.dataset.receivedOrderDetails}`);
-      if (!row) return;
-      row.classList.toggle("hidden");
-      const expanded = !row.classList.contains("hidden");
-      button.setAttribute("aria-expanded", String(expanded));
-      button.textContent = expanded ? "Hide ▴" : button.dataset.shortLabel;
-    });
-    pageEl.querySelectorAll("[data-accept-order]").forEach(btn => btn.onclick = async () => {
-      btn.disabled = true; btn.textContent = "Accepting…";
-      try { await API.orders.accept(btn.dataset.acceptOrder); toast("Order accepted and moved to Orders."); await loadPage("production"); }
-      catch (error) { toast(error.message, "error"); btn.disabled = false; btn.textContent = "Accept"; }
-    });
+    const pending = allOrders.filter(o => o.status === "pending-acceptance");
+    const accepted = allOrders.filter(o => o.received_status === "accepted" && o.status !== "pending-acceptance");
+    const rejected = allOrders.filter(o => o.received_status === "rejected" || o.status === "rejected");
+    const detailsRow = o => `<tr class="order-product-details hidden" id="received-order-details-${o.id}"><td colspan="7"><div class="inline-product-details"><strong>Product Details</strong><span>Unit: ${esc(o.unit || "—")}</span><span>Colour: ${esc(o.color || "—")}</span><span>Size: ${esc(o.size || "—")}</span><span>Thickness: ${esc(o.thickness ?? "—")}</span><span>Liner Type: ${esc(o.liner_type || "—")}</span><span>Note: ${esc(o.notes || "—")}</span>${o.rejection_reason ? `<span>Reason: ${esc(o.rejection_reason)}</span>` : ""}</div></td></tr>`;
+    const rows = (items, mode) => items.length ? items.map(o => `<tr>
+      <td>${date(o.created_at)}</td><td><button class="btn small order-number-button" data-received-order-details="${o.id}" data-short-label="${esc(String(o.order_number || "").slice(-4))}">${esc(String(o.order_number || "").slice(-4))}</button></td>
+      <td>${esc(o.product_name || "—")}</td><td>${num(o.quantity,4)} ${esc(o.unit || "")}</td><td>${badge(String(o.priority || "normal").toUpperCase())}</td>
+      <td>${badge(mode === "rejected" ? "Rejected" : mode === "accepted" ? "Accepted" : "Pending")}</td>
+      <td>${mode === "pending" && canAccept ? `<div class="action-buttons"><button class="btn primary small" data-accept-order="${o.id}">Accept</button><button class="btn danger small" data-reject-order="${o.id}">Reject</button></div>` : "—"}</td>
+      </tr>${detailsRow(o)}`).join("") : `<tr><td colspan="7">${empty(mode === "pending" ? "No new received orders." : `No ${mode} orders yet.`)}</td></tr>`;
+    pageEl.innerHTML = `<section class="card"><div class="section-head"><div><h2>Received Orders</h2><p class="muted">Accept incoming orders or reject them with a reason.</p></div></div>
+      <div class="tabs received-tabs"><button class="tab active" data-received-tab="pending">Received Orders (${pending.length})</button><button class="tab" data-received-tab="accepted">Accepted Orders (${accepted.length})</button><button class="tab" data-received-tab="rejected">Rejected History (${rejected.length})</button></div>
+      <div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Order</th><th>Product</th><th>Qty</th><th>Priority</th><th>Status</th><th>Action</th></tr></thead><tbody id="receivedRows">${rows(pending,"pending")}</tbody></table></div></section>`;
+    const renderTab = mode => { const list = mode === "accepted" ? accepted : mode === "rejected" ? rejected : pending; $("#receivedRows").innerHTML = rows(list,mode); pageEl.querySelectorAll("[data-received-tab]").forEach(b=>b.classList.toggle("active",b.dataset.receivedTab===mode)); bindRows(); };
+    const bindRows = () => {
+      pageEl.querySelectorAll("[data-received-order-details]").forEach(b=>b.onclick=()=>document.getElementById(`received-order-details-${b.dataset.receivedOrderDetails}`)?.classList.toggle("hidden"));
+      pageEl.querySelectorAll("[data-accept-order]").forEach(b=>b.onclick=async()=>{b.disabled=true;try{await API.orders.accept(b.dataset.acceptOrder);toast("Order accepted and moved to Live Order.");await loadPage("production");}catch(e){toast(e.message,"error");b.disabled=false;}});
+      pageEl.querySelectorAll("[data-reject-order]").forEach(b=>b.onclick=async()=>{const reason=prompt("Enter the reason for rejecting this order:");if(reason===null)return;if(!reason.trim()){toast("Rejection reason is required.","error");return;}b.disabled=true;try{await API.orders.reject(b.dataset.rejectOrder,reason.trim());toast("Order rejected and saved in history.");await loadPage("production");}catch(e){toast(e.message,"error");b.disabled=false;}});
+    };
+    pageEl.querySelectorAll("[data-received-tab]").forEach(b=>b.onclick=()=>renderTab(b.dataset.receivedTab)); bindRows();
   }
 
   function renderDeliveryChallan(){
     const challans = state.deliveryChallans || [];
     const orders = state.orders || [];
-    const eligibleOrders = orders.filter(o => ["packed","dispatched"].includes(o.status));
-    const knownOrderIds = new Set(challans.map(c => String(c.order)));
-    const pendingOrders = eligibleOrders.filter(o => !knownOrderIds.has(String(o.id)));
-
+    const liveOrders = orders.filter(o => ["packed", "dispatched"].includes(o.status) && Number(o.quantity || 0) - Number(o.dispatched_quantity || 0) > 0)
+      .sort((a,b) => ({high:0,normal:1,low:2}[String(a.priority||"normal").toLowerCase()] - {high:0,normal:1,low:2}[String(b.priority||"normal").toLowerCase()]) || new Date(b.created_at)-new Date(a.created_at));
+    const selected = new Map();
+    const selectedOrders = new Set();
+    const qtyByOrder = new Map();
+    let activeTab = "live";
+    const fmt = n => Number(n || 0).toLocaleString(undefined,{maximumFractionDigits:4});
+    const remaining = o => Math.max(0, Number(o.quantity||0)-Number(o.dispatched_quantity||0));
+    const priorityBadge = p => `<span class="dc-priority ${esc(String(p||"normal").toLowerCase())}">${esc(String(p||"normal").toUpperCase())}</span>`;
+    const detailLine = o => `<div class="dc-details"><b>Product Details:</b><span>Unit: ${esc(o.unit||"—")}</span><span>Colour: ${esc(o.color||o.colour||"—")}</span><span>Size: ${esc(o.size||"—")}</span><span>Thickness: ${esc(o.thickness||"—")}</span><span>Liner Type: ${esc(o.liner_type||o.liner||"—")}</span><span>Note: ${esc(o.notes||"—")}</span></div>`;
     pageEl.innerHTML = `
-      <section class="card">
-        <div class="section-head"><div><h2>Delivery Challan</h2><p class="muted">Prepare, save, print and complete delivery challans for packed orders.</p></div></div>
-        <div class="search-toolbar"><input id="challanSearch" type="search" placeholder="Search order number, challan or product..."></div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Created Date</th><th>Order Details</th><th>Product Details</th><th>Qty</th><th>Status</th><th>Action</th></tr></thead><tbody id="challanPendingRows"></tbody></table></div>
-      </section>
-      <section class="card" style="margin-top:18px">
-        <div class="section-head"><div><h2>Saved Challans</h2><p class="muted">Saved challan details remain available to view, print and verify.</p></div></div>
-        <div class="table-wrap"><table class="data-table"><thead><tr><th>Created Date</th><th>Order Details</th><th>Product Details</th><th>Qty</th><th>Status</th><th>Action</th></tr></thead><tbody id="challanSavedRows"></tbody></table></div>
+      <section class="card dc-shell">
+        <div class="dc-tabs"><button class="dc-tab active" data-dc-tab="live">Live Delivery Challan</button><button class="dc-tab" data-dc-tab="saved">Saved Challan</button></div>
+        <div id="dc-live-panel">
+          <div class="table-wrap"><table class="data-table dc-table"><thead><tr><th><input type="checkbox" id="dc-select-all" aria-label="Select all orders"></th><th>DATE</th><th>ORD</th><th>PRODUCT</th><th>STATUS</th><th>PRIORITY</th><th>QTY</th></tr></thead><tbody id="dc-live-rows"></tbody></table></div>
+          <div class="dc-footer"><span class="muted" id="dc-selection-hint">Select an order first, then select its product.</span><div><button class="btn" id="dc-show" disabled>SHOW DC</button> <button class="btn primary" id="dc-print" disabled>PRINT DC</button></div></div>
+        </div>
+        <div id="dc-saved-panel" hidden><div class="table-wrap"><table class="data-table dc-table"><thead><tr><th>Order Date</th><th>Created Date</th><th>Product</th><th>Qty Sent</th><th>Status</th><th>Priority</th><th>Actions</th></tr></thead><tbody id="dc-saved-rows"></tbody></table></div></div>
       </section>`;
 
-    const detailsText = o => [
-      `Order: ${o.order_number || "—"}`,
-      `Type: ${o.order_type || "—"}`,
-      `Product: ${o.product_name || "—"}`,
-      `Quantity: ${o.quantity ?? "—"} ${o.unit || ""}`,
-      `SKU: ${o.product_sku || "—"}`,
-      `Notes: ${o.notes || "—"}`
-    ].join(" | ");
-
-    const printDocument = (c, data) => {
-      const w = window.open("", "_blank", "width=900,height=900");
-      if (!w) { toast("Please allow pop-ups to print the challan.", "warning"); return; }
-      const lines = Array.isArray(data.items) ? data.items : [{ particulars: data.particulars || c.product_name, quantity: c.quantity }];
-      const rows = lines.map((item, i) => `<tr><td>${i+1}</td><td>${esc(item.particulars || "")}</td><td>${esc(item.quantity ?? "")}</td></tr>`).join("");
-      w.document.write(`<!doctype html><html><head><title>${esc(c.challan_number)}</title><style>
-        @page{size:A4;margin:14mm}body{font:13px Arial;color:#111;margin:0} .sheet{border:1px solid #222;padding:14px}
-        .head{text-align:center;border-bottom:1px solid #222;padding-bottom:12px}.brand{font-size:22px;font-weight:700}
-        .meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0}.line{border-bottom:1px solid #555;padding:7px 2px}
-        table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #333;padding:9px;text-align:left}
-        .terms{margin-top:18px;line-height:1.6}.sign{display:flex;justify-content:space-between;margin-top:65px}
-      </style></head><body><div class="sheet">
-        <div class="head"><div class="brand">${esc(data.company_name || "SEAON ADHESIVE TAPES PVT. LIMITED")}</div>
-        <div>${esc(data.company_address || "Manufacturer & Exporter of Tapes & Insulations")}</div>
-        <h2>DELIVERY CHALLAN</h2><div>${esc(data.company_phone || "")}</div></div>
-        <div class="meta"><div class="line"><b>To:</b> ${esc(data.recipient || "")}</div><div class="line"><b>D.C. No:</b> ${esc(c.challan_number)}</div>
-        <div class="line"><b>Address:</b> ${esc(data.address || "")}</div><div class="line"><b>Date:</b> ${esc(data.challan_date || "")}</div>
-        <div class="line"><b>GST No:</b> ${esc(data.gst_number || "")}</div><div class="line"><b>Order No:</b> ${esc(c.order_number || "")}</div></div>
-        <p>Please receive the following goods in order and condition against your order.</p>
-        <table><thead><tr><th>Sl. No.</th><th>Particulars</th><th>Quantity</th></tr></thead><tbody>${rows}</tbody></table>
-        <div class="terms">${esc(data.terms || "1) Received the above mentioned goods in good quality & accurate quantity as mentioned above.\\n2) Once material is sold & delivered will not be taken back or exchanged.\\n3) Please return the copy duly signed & stamped.").replace(/\n/g,"<br>")}</div>
-        <div class="sign"><span>Receiver's Signature<br><br>________________________</span><span>For ${esc(data.company_name || "SEAON")}<br><br>Authorised Signature</span></div>
-      </div><script>window.onload=()=>window.print()<\/script></body></html>`);
-      w.document.close();
+    const renderLive = () => {
+      const body = $("#dc-live-rows");
+      body.innerHTML = liveOrders.length ? liveOrders.map(o => {
+        const id=String(o.id), orderChecked=selectedOrders.has(id), checked=selected.has(id), qty=qtyByOrder.get(id)||Math.max(1,remaining(o));
+        const max=remaining(o);
+        return `<tr class="dc-order-row"><td><input type="checkbox" data-dc-order="${id}" ${orderChecked?"checked":""}></td><td>${date(o.created_at)}</td><td><b>${esc(o.order_number||"—")}</b></td><td><label class="dc-product-choice"><input type="checkbox" data-dc-product="${id}" ${checked?"checked":""} ${orderChecked?"":"disabled"}> <b>${esc(o.product_name||"—")}</b></label>${detailLine(o)}</td><td>${badge(o.status||"Packed")}</td><td>${priorityBadge(o.priority)}</td><td><div class="dc-qty"><button data-dc-minus="${id}" ${!checked||qty<=1?"disabled":""}>−</button><b>${fmt(qty)}</b><button data-dc-plus="${id}" ${!checked||qty>=max?"disabled":""}>+</button></div><small class="muted">Remaining: ${fmt(max)} ${esc(o.unit||"")}</small></td></tr>`;
+      }).join("") : `<tr><td colspan="7">${empty("No packed orders are currently available for dispatch.")}</td></tr>`;
+      body.querySelectorAll("[data-dc-order]").forEach(el=>el.onchange=()=>{const id=el.dataset.dcOrder;if(el.checked){selectedOrders.add(id);}else{selectedOrders.delete(id);selected.delete(id);}renderLive();});
+      body.querySelectorAll("[data-dc-product]").forEach(el=>el.onchange=()=>{const id=el.dataset.dcProduct;if(el.checked){selected.set(id,true);qtyByOrder.set(id,Math.max(1,remaining(liveOrders.find(o=>String(o.id)===id))));}else selected.delete(id);renderLive();});
+      body.querySelectorAll("[data-dc-minus]").forEach(el=>el.onclick=()=>{const id=el.dataset.dcMinus;qtyByOrder.set(id,Math.max(1,(qtyByOrder.get(id)||1)-1));renderLive();});
+      body.querySelectorAll("[data-dc-plus]").forEach(el=>el.onclick=()=>{const id=el.dataset.dcPlus,o=liveOrders.find(x=>String(x.id)===id);qtyByOrder.set(id,Math.min(remaining(o),(qtyByOrder.get(id)||1)+1));renderLive();});
+      const count=selected.size;$("#dc-show").disabled=!count;$("#dc-print").disabled=!count;
+      $("#dc-selection-hint").textContent=count?`${count} order/product selection(s) ready. Quantities cannot exceed remaining ordered quantity.`:"Select an order first, then select its product.";
+      $("#dc-select-all").checked=liveOrders.length>0&&selectedOrders.size===liveOrders.length;
     };
-
-    const openChallanForm = (challan, order, readOnly = false) => {
-      const data = challan.document_data || {};
-      const maxQty = Number(order?.quantity ?? challan.ordered_quantity ?? challan.quantity ?? 0);
-      const selectedQty = Number(challan.quantity ?? maxQty);
-      const qtyOptions = Array.from({length: Math.min(500, Math.floor(maxQty)+1)}, (_,i) => i)
-        .map(q => `<option value="${q}" ${Number(selectedQty)===q?"selected":""}>${q}</option>`).join("");
-      const m = modal(readOnly ? `Delivery Challan — ${challan.challan_number}` : `Prepare Delivery Challan — ${challan.challan_number}`,
-        `<form id="challanDocumentForm" class="form-grid">
-          <div class="field"><label>Created Date</label><input value="${esc(date(challan.order_created_at || order?.created_at || challan.issued_at))}" disabled></div>
-          <div class="field"><label>Challan Date</label><input name="challan_date" type="date" value="${esc(data.challan_date || new Date().toISOString().slice(0,10))}" ${readOnly?"disabled":""}></div>
-          <div class="field full"><label>Order Details</label><textarea rows="3" disabled>${esc(detailsText(order || {order_number:challan.order_number,order_type:challan.order_type,product_name:challan.product_name,quantity:challan.ordered_quantity,unit:challan.unit}))}</textarea></div>
-          <div class="field"><label>To / Recipient</label><input name="recipient" value="${esc(data.recipient || order?.customer_name || "")}" ${readOnly?"disabled":""}></div>
-          <div class="field"><label>GST Number</label><input name="gst_number" value="${esc(data.gst_number || "")}" ${readOnly?"disabled":""}></div>
-          <div class="field full"><label>Delivery Address</label><textarea name="address" rows="2" ${readOnly?"disabled":""}>${esc(data.address || "")}</textarea></div>
-          <div class="field"><label>Product Details / Particulars</label><textarea name="particulars" rows="3" ${readOnly?"disabled":""}>${esc(data.particulars || order?.product_name || challan.product_name || "")}</textarea></div>
-          <div class="field"><label>Quantity (0 to ${maxQty})</label><select name="quantity" ${readOnly?"disabled":""}>${qtyOptions || `<option value="${selectedQty}">${selectedQty}</option>`}</select></div>
-          <div class="field"><label>Vehicle / Transport</label><input name="vehicle" value="${esc(data.vehicle || "")}" ${readOnly?"disabled":""}></div>
-          <div class="field"><label>Reference / LR No.</label><input name="reference" value="${esc(data.reference || "")}" ${readOnly?"disabled":""}></div>
-          <div class="field full"><label>Terms / Notes</label><textarea name="terms" rows="3" ${readOnly?"disabled":""}>${esc(data.terms || "1) Received the above mentioned goods in good quality & accurate quantity as mentioned above.\\n2) Once material is sold & delivered will not be taken back or exchanged.\\n3) Please return the copy duly signed & stamped.")}</textarea></div>
-          <div class="field full" style="display:flex;justify-content:flex-end;gap:10px">
-            <button type="button" class="btn" data-challan-close>Close</button>
-            ${readOnly ? `<button type="button" class="btn primary" data-challan-show-print>Print</button>` :
-              `<button type="button" class="btn" data-challan-save>Save</button><button type="button" class="btn primary" data-challan-print>Print</button>`}
-          </div>
-        </form>`);
-      const form = m.querySelector("#challanDocumentForm");
-      m.querySelector("[data-challan-close]").onclick = () => m.remove();
-      const collect = () => {
-        const fd = new FormData(form);
-        return {
-          document_data: {
-            challan_date: fd.get("challan_date"), recipient: fd.get("recipient"),
-            gst_number: fd.get("gst_number"), address: fd.get("address"),
-            particulars: fd.get("particulars"), vehicle: fd.get("vehicle"),
-            reference: fd.get("reference"), terms: fd.get("terms")
-          },
-          quantity: Number(fd.get("quantity") ?? challan.quantity)
-        };
-      };
-      if (readOnly) {
-        m.querySelector("[data-challan-show-print]").onclick = () => printDocument(challan, data);
-        return;
-      }
-      m.querySelector("[data-challan-save]").onclick = async () => {
-        try {
-          const payload = collect();
-          await API.deliveryChallans.save(challan.id, payload.quantity, payload.document_data, "save");
-          m.remove(); toast("Challan details saved."); await loadPage("delivery-challan");
-        } catch (e) { toast(e.message, "error"); }
-      };
-      m.querySelector("[data-challan-print]").onclick = async () => {
-        try {
-          const payload = collect();
-          const saved = await API.deliveryChallans.save(challan.id, payload.quantity, payload.document_data, "print");
-          m.remove(); printDocument(saved, saved.document_data || payload.document_data);
-          await loadPage("delivery-challan");
-        } catch (e) { toast(e.message, "error"); }
-      };
+    const printSnapshot = (c) => {
+      const d=c.document_data||{}; const w=window.open("","_blank","width=900,height=900");
+      if(!w){toast("Allow pop-ups to show or print the challan.","warning");return;}
+      w.document.write(`<!doctype html><html><head><title>${esc(c.challan_number)}</title><style>body{font:14px Arial;padding:32px;color:#172033}.head{text-align:center;border-bottom:2px solid #222;padding-bottom:14px}table{width:100%;border-collapse:collapse;margin-top:24px}td,th{border:1px solid #555;padding:12px;text-align:left}.meta{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:20px 0}.sign{display:flex;justify-content:space-between;margin-top:90px}</style></head><body><div class="head"><h2>${esc(d.company_name||"SEAON ADHESIVE TAPES PVT. LIMITED")}</h2><h1>DELIVERY CHALLAN</h1><b>${esc(c.challan_number)}</b></div><div class="meta"><div><b>Customer:</b> ${esc(d.recipient||d.customer_name||c.customer_name||"")}</div><div><b>Order:</b> ${esc(d.order_number||c.order_number||"")}</div><div><b>Order Date:</b> ${esc(d.order_date||date(c.order_created_at))}</div><div><b>Challan Date:</b> ${esc(d.challan_date||date(c.printed_at||c.issued_at))}</div><div><b>Address:</b> ${esc(d.address||"")}</div><div><b>GST:</b> ${esc(d.gst_number||"")}</div></div><table><thead><tr><th>Product</th><th>Priority</th><th>Quantity</th></tr></thead><tbody><tr><td>${esc(d.product_name||c.product_name||"")}</td><td>${esc(String(d.priority||c.priority||"").toUpperCase())}</td><td>${esc(d.quantity||c.quantity)} ${esc(d.unit||c.unit||"")}</td></tr></tbody></table><p>${esc(d.terms||d.notes||"")}</p><div class="sign"><span>Receiver Signature<br><br>__________________</span><span>Authorised Signature<br><br>__________________</span></div></body></html>`);w.document.close();w.onload=()=>w.print();
     };
-
-    const draw = () => {
-      const q = ($("#challanSearch")?.value || "").trim().toLowerCase();
-      const matches = item => `${item.challan_number||""} ${item.order_number||""} ${item.product_name||""}`.toLowerCase().includes(q);
-      const saved = challans.filter(matches);
-      const unsaved = pendingOrders.filter(matches);
-      $("#challanPendingRows").innerHTML = unsaved.length ? unsaved.map(o => `<tr>
-        <td>${date(o.created_at)}</td><td>${esc(o.order_number)}<div class="muted small">${esc(o.order_type||"")}</div></td>
-        <td>${esc(o.product_name||"—")}</td><td>${num(o.quantity,4)} ${esc(o.unit||"")}</td><td>${badge("Generated")}</td>
-        <td><button class="btn small primary" data-create-challan="${o.id}">Prepare / Print</button></td></tr>`).join("") :
-        `<tr><td colspan="6">${empty("Orders appear here automatically after Mark Packed in Live Order.")}</td></tr>`;
-      $("#challanSavedRows").innerHTML = saved.length ? saved.map(c => {
-        const order = orders.find(o => String(o.id)===String(c.order));
-        const complete = c.status === "completed";
-        return `<tr><td>${date(c.order_created_at||c.issued_at)}</td><td>${esc(c.order_number)}</td><td>${esc(c.product_name)}</td>
-          <td>${num(c.quantity,4)} ${esc(c.unit||"")}</td><td>${badge(complete?"Successful":"Generated")}</td>
-          <td class="actions"><button class="btn small" data-show-challan="${c.id}">Show</button>
-          ${complete?"":`<button class="btn small primary" data-done-challan="${c.id}">Done</button>`}</td></tr>`;
-      }).join("") : `<tr><td colspan="6">${empty("No saved challans yet.")}</td></tr>`;
-
-      $("#challanPendingRows").querySelectorAll("[data-create-challan]").forEach(btn => btn.onclick = async () => {
-        try {
-          const created = await API.deliveryChallans.create(Number(btn.dataset.createChallan));
-          const order = orders.find(o => String(o.id)===String(created.order));
-          openChallanForm(created, order, false);
-        } catch(e) { toast(e.message,"error"); }
-      });
-      $("#challanSavedRows").querySelectorAll("[data-show-challan]").forEach(btn => btn.onclick = () => {
-        const c = challans.find(x => String(x.id)===btn.dataset.showChallan);
-        if (c) openChallanForm(c, orders.find(o=>String(o.id)===String(c.order)), true);
-      });
-      $("#challanSavedRows").querySelectorAll("[data-done-challan]").forEach(btn => btn.onclick = async () => {
-        btn.disabled = true;
-        try { await API.deliveryChallans.complete(btn.dataset.doneChallan); toast("Challan completed successfully."); await loadPage("delivery-challan"); }
-        catch(e) { toast(e.message,"error"); btn.disabled=false; }
-      });
+    const renderSaved = () => {
+      const body=$("#dc-saved-rows");
+      body.innerHTML=challans.length?challans.map(c=>`<tr><td>${date(c.order_created_at)}</td><td>${date(c.printed_at||c.issued_at)}</td><td><b>${esc(c.product_name||"—")}</b><div class="muted small">${esc(c.order_number||"")} · ${esc(c.challan_number||"")}</div>${c.document_data?.notes?`<small>${esc(c.document_data.notes)}</small>`:""}</td><td>${fmt(c.quantity)} ${esc(c.unit||"")}</td><td>${badge(c.status==="completed"?"Delivered":"Saved")}</td><td>${priorityBadge(c.priority)}</td><td><button class="btn small primary" data-dc-show-saved="${c.id}">SHOW</button></td></tr>`).join(""):`<tr><td colspan="7">${empty("No printed challans yet.")}</td></tr>`;
+      body.querySelectorAll("[data-dc-show-saved]").forEach(b=>b.onclick=()=>{const c=challans.find(x=>String(x.id)===b.dataset.dcShowSaved);if(c)printSnapshot(c);});
     };
-    $("#challanSearch").oninput = draw;
-    draw();
+    $("#dc-select-all").onchange=e=>{selectedOrders.clear();selected.clear();if(e.target.checked)liveOrders.forEach(o=>selectedOrders.add(String(o.id)));renderLive();};
+    $("#dc-show").onclick=()=>{const rows=[...selected.keys()].map(id=>{const o=liveOrders.find(x=>String(x.id)===id);return `<tr><td>${esc(o.order_number)}</td><td>${esc(o.product_name)}</td><td>${fmt(qtyByOrder.get(id))} ${esc(o.unit||"")}</td><td>${esc(String(o.priority||"normal").toUpperCase())}</td></tr>`;});const w=window.open("","_blank","width=900,height=800");if(!w){toast("Allow pop-ups to show the challan.","warning");return;}w.document.write(`<!doctype html><html><head><title>Delivery Challan Preview</title><style>body{font:14px Arial;padding:32px}h1{text-align:center}table{width:100%;border-collapse:collapse;margin-top:24px}td,th{border:1px solid #555;padding:12px;text-align:left}</style></head><body><h1>DELIVERY CHALLAN PREVIEW</h1><table><thead><tr><th>Order</th><th>Product</th><th>Quantity</th><th>Priority</th></tr></thead><tbody>${rows.join("")}</tbody></table></body></html>`);w.document.close();};
+    $("#dc-print").onclick=async()=>{
+      const ids=[...selected.keys()];if(!ids.length)return;const btn=$("#dc-print");btn.disabled=true;
+      try{
+        for(const id of ids){const o=liveOrders.find(x=>String(x.id)===id);const draft=await API.deliveryChallans.create(Number(id));const documentData={recipient:o.customer_name||"",particulars:o.product_name||"",challan_date:new Date().toISOString().slice(0,10),notes:o.notes||"",company_name:"SEAON ADHESIVE TAPES PVT. LIMITED"};const saved=await API.deliveryChallans.save(draft.id,qtyByOrder.get(id),documentData,"print");printSnapshot(saved);}
+        toast("Selected delivery challan(s) printed and saved.");await loadPage("delivery-challan");
+      }catch(e){toast(e.message,"error");btn.disabled=false;}
+    };
+    document.querySelectorAll("[data-dc-tab]").forEach(b=>b.onclick=()=>{activeTab=b.dataset.dcTab;document.querySelectorAll("[data-dc-tab]").forEach(x=>x.classList.toggle("active",x===b));$("#dc-live-panel").hidden=activeTab!=="live";$("#dc-saved-panel").hidden=activeTab!=="saved";});
+    renderLive();renderSaved();
   }
 
   function renderProduction(){
     pageEl.innerHTML=`<div class="section-head"><div><h2>Production Queue</h2><p class="muted">Work orders, output and completion.</p></div><button class="btn primary" data-action="add">+ Start Production</button></div>
       <div class="search-toolbar"><input id="productionSearch" type="search" placeholder="Search job, product or operator..."></div>
-      <div class="card"><div class="table-wrap"><table class="data-table"><thead><tr><th>Job</th><th>Product</th><th>Qty</th><th>Produced</th><th>Operator</th><th>Status</th><th>Action</th></tr></thead><tbody id="productionRows">${state.production.length?state.production.map(p=>`<tr><td>${esc(p.production_number)}</td><td>${esc(p.product_name)}</td><td>${num(p.quantity)}</td><td>${num(p.produced_quantity)}</td><td>${esc(p.assigned_to||"-")}</td><td>${badge(p.status)}</td><td>${p.status!=="completed"?`<button class="btn small" data-complete="${p.id}">Complete</button>`:"—"}</td></tr>`).join(""):`<tr><td colspan="8">${empty()}</td></tr>`}</tbody></table></div></div>`;
+      <div class="card"><div class="table-wrap"><table class="data-table"><thead><tr><th>Job</th><th>Product</th><th>Qty</th><th>Produced</th><th>Operator</th><th>Status</th><th>Action</th></tr></thead><tbody id="productionRows">${state.production.length?state.production.map(p=>`<tr><td>${esc(p.production_number)}</td><td>${esc(p.product_name)}</td><td>${num(p.quantity)}</td><td>${num(p.produced_quantity)}</td><td>${esc(p.assigned_to||"-")}</td><td>${badge(p.status)}</td><td>${p.status!=="completed"?`<button class="btn small" data-complete="${p.id}">Complete</button>`:"—"}</td></tr>`).join(""):`<tr><td colspan="6">${empty()}</td></tr>`}</tbody></table></div></div>`;
     bindTableSearch("productionSearch","productionRows");
     pageEl.querySelector('[data-action="add"]').onclick=addProduction;
     pageEl.querySelectorAll("[data-complete]").forEach(b=>b.onclick=async()=>{try{await API.production.complete(b.dataset.complete);toast("Production completed.");loadPage("production")}catch(e){toast(e.message,"error")}});
